@@ -27,6 +27,8 @@ TESTS=(
   "tests/host/test_image_outputs.cpp:core/src/plc_app/image_tables.cpp:core/src/plc_app/located_globals.c"
   "tests/host/test_plc_boot.cpp:core/src/plc_app/plc_boot.c:core/src/plc_app/plc_switch.c:core/src/drivers/plugin_plc_requests.c"
   "tests/host/test_can_plugin.c:core/src/drivers/plugins/native/can/can_config.c:core/src/drivers/plugins/native/can/can_socket.c:core/src/drivers/plugins/native/can/can_netlink.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
+  "tests/host/test_can_rx.c:core/src/drivers/plugins/native/can/can_config.c:core/src/drivers/plugins/native/can/can_socket.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
+  "tests/host/test_serial_plugin.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
 )
 
 failures=0

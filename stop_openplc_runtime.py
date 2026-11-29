@@ -44,3 +44,4 @@ status = result.get("status", "")
 print(status.strip() or result)
 if status.strip() != "STOP:OK":
     raise SystemExit(1)
+

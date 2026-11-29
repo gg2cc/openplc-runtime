@@ -214,6 +214,15 @@ def update_plugin_configurations(generated_dir: str = "core/generated"):
     # Load current plugin configuration using the dataclass
     plugins_config = PluginsConfiguration.from_file(plugins_conf_path)
     build_state.log(f"[DEBUG] Loaded {len(plugins_config.plugins)} plugins from {plugins_conf_path}\n")
+
+    if os.path.isfile(os.path.join(conf_dir, "serial.json")) and not plugins_config.has_plugin("serial"):
+        plugins_config.add_plugin(
+            name="serial",
+            path="./build/plugins/libserial_plugin.so",
+            enabled=False,
+            plugin_type=PluginType.NATIVE,
+            config_path="./build/plugins/serial.json",
+        )
     
     # Log initial state
     for plugin in plugins_config.plugins:

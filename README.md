@@ -26,6 +26,115 @@ Malformed or out-of-range addresses fail initialization with an error.
 The output must be available when starting the plugin; declare a located BOOL
 at the configured `%QX` address in the PLC program.
 
+## Generic Serial
+
+The native `serial` plugin exchanges raw binary or ASCII bytes, without Modbus
+addresses, function codes, CRC or automatic text encoding. In the editor create
+a remote device with protocol **Serial**, configure its fields,
+save the project, then compile/upload to Runtime v4. The upload includes
+`conf/serial.json`; the runtime registers/enables the plugin, including on
+installations whose existing `plugins.conf` predates this plugin.
+
+Build this plugin separately using its Makefile. No Python serial package
+is required. For offline RK3562 cross-compilation, run
+from the runtime repository root:
+
+```bash
+make -C core/src/drivers/plugins/native/serial
+```
+
+It uses the same default SDK/toolchain and sysroot paths as the SBC3562 Makefile.
+As in that Makefile, `SYSROOT` adds include/library search paths rather than
+replacing the compiler's built-in sysroot, which supplies libc and pthread.
+All sources, including cJSON, are already in the repository; no download or
+package installation is performed. Override paths for another SDK installation:
+
+```bash
+make -C core/src/drivers/plugins/native/serial \
+  CROSS_COMPILE=/path/to/toolchain/bin/aarch64-none-linux-gnu- \
+  SYSROOT=/path/to/target/sysroot
+```
+
+The output is `core/src/drivers/plugins/native/serial/libserial_plugin.so`
+(AArch64 with the default toolchain). Deploy it to `build/plugins/libserial_plugin.so`
+on the target; build on the host does not automatically replace the runtime plugin.
+For native compilation on the target or host, clear the cross-toolchain settings:
+
+```bash
+make -C core/src/drivers/plugins/native/serial clean
+make -C core/src/drivers/plugins/native/serial CROSS_COMPILE= SYSROOT= CC=cc
+```
+
+Run `clean` before switching toolchains or changing compiler settings.
+The runtime needs permission to open the configured device.
+For Docker pass the serial device through, e.g. `--device=/dev/ttyUSB0`.
+Do not share a port with Modbus RTU, the debugger, a terminal or another process.
+
+Up to eight ports are supported with 7/8 data bits, N/E/O parity, 1/2 stop bits
+and baud rates 1200, 2400, 4800, 9600, 19200, 38400, 57600, 115200, 230400.
+RS232 and RS485 use the same standard termios configuration and direct reads/writes,
+as with `stty`, `echo` and `cat`. The plugin does not query or set RS485 driver
+direction control (`TIOCGRS485`/`TIOCSRS485`) or manually toggle RTS/GPIO.
+RS485 requires direction switching already handled by the hardware or the
+target's existing driver configuration; the plugin does not configure it.
+There is no software mode selection, direction-control checkbox or advanced setting.
+Legacy `mode` fields in existing serial JSON configurations are ignored.
+For EPC-TL3562-BU G1, use `/dev/ttyS3` with 115200 8N1 and set SW7 to the
+required physical interface (RS232 or RS485).
+Other hardware requiring application-enabled direction control
+must be configured separately before using this plugin.
+Serial configuration errors fail the connection and are logged/retried.
+
+Each port has RX/TX byte buffers (1..1024 bytes). Default first-port mapping:
+
+| PLC location | Purpose |
+| --- | --- |
+| `%IB0` .. `%IB63` | Latest received bytes |
+| `%IW0` | Valid received byte count |
+| `%IW1` | RX chunk sequence |
+| `%QB0` .. `%QB63` | Bytes to transmit |
+| `%QW0` | Transmit length (1..TX capacity) |
+| `%QX0.0` | Send request, rising edge |
+| `%IW2` | Successful transmit sequence |
+| `%IB64` | Status: 0 OK, 1 disconnected/retrying, 2 invalid TX request, 3 journal full |
+
+Declare the complete buffers and metadata as located PLC variables. Addresses
+refer to the runtime's separate byte/word/BOOL image tables, not offsets into
+one packed memory region. Reserve them explicitly; avoid overlap with other
+plugins. The editor and runtime reject overlap within the serial configuration.
+
+Receive chunks end at the configured idle gap (default 20 ms, measured when the
+worker reads bytes) or when RX capacity is reached. There is no protocol delimiter
+or fixed message parser. The valid prefix is `rx_length_address`; remaining bytes
+are not cleared. An RX sequence change indicates a new chunk; counters wrap at
+65535. This is a latest-value mailbox, not a lossless message queue: multiple
+chunks between scans can overwrite each other. RX bytes and metadata are written
+through the runtime journal; they are separate writes, not one atomic frame
+transaction. Applications needing strict frame consistency should copy/check
+the sequence across scans, or add protocol-level acknowledgment/retry.
+
+For TX, prepare bytes and length, raise the trigger and keep data unchanged until
+the TX sequence changes. Lower the trigger for at least 10 ms (and one PLC scan)
+before another request. Invalid requests do not transmit or increment the sequence.
+Completion means all bytes were accepted by the OS, not acknowledgment from a
+remote device or completion of physical transmission. A write timeout/disconnect
+may leave a partial transmission; it is not automatically replayed. After an error,
+lower/re-arm the trigger explicitly if the application chooses to retry.
+
+Serial reads/writes run in one background worker per port, never the PLC scan
+thread. Failed opens or I/O errors are logged and retried every second. Plugin
+statistics expose connection state, RX/TX chunk counts and errors per port.
+The compact `Port N` statistics follow the order of ports in the configuration.
+
+Host verification (uses only isolated pseudo-terminals, no physical port):
+
+```bash
+./tests/host/run.sh
+```
+
+Physical RS232/RS485 wiring and adapter-specific behavior still
+require testing on the target hardware.
+
 ## Quick Start
 
 ### Docker (Recommended)
