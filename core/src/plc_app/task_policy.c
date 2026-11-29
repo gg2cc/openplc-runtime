@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 
 #include "task_policy.h"
@@ -20,4 +20,9 @@ int plc_task_fifo_priority(int iec_priority, bool *clamped)
     if (clamped)
         *clamped = out;
     return PLC_FIFO_TASK_MAX - p;
+}
+
+bool plc_task_skip_is_counted(bool first_scan_done)
+{
+    return first_scan_done;
 }

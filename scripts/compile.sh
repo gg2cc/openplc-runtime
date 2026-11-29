@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 # compile.sh builds the user PLC program into core/build/new_libplc.so.
@@ -160,3 +160,7 @@ else
         rm -rf "$VPP_OUTPUT_DIR"
     fi
 fi
+
+# The HMI plugin, after the program: built from core/generated/hmi/ when the
+# upload installed one, removed with it otherwise. Coexists with build/vpp/.
+bash scripts/compile-hmi.sh

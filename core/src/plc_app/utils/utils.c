@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 
 // _GNU_SOURCE is required for pthread_setaffinity_np and CPU_SET macros
@@ -128,13 +128,6 @@ void lock_memory(void)
     // Memory locking not available on MSYS2/Cygwin
     log_info("Memory locking not available on this platform");
 #endif
-}
-
-int64_t monotonic_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
 int init_rt_mutex(pthread_mutex_t *mutex)

@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 set -euo pipefail
@@ -20,3 +20,12 @@ UNIQUE_LIBPLC="libplc_${TIMESTAMP}.so"
 
 # Move resulting shared library to unique name
 mv "$BUILD_DIR/new_libplc.so" "$BUILD_DIR/$UNIQUE_LIBPLC"
+
+case "$(uname -s)" in
+    MSYS*|MINGW*|CYGWIN*)
+        sync
+        ;;
+    *)
+        sync -- "$BUILD_DIR/$UNIQUE_LIBPLC" "$BUILD_DIR"
+        ;;
+esac

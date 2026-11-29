@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 # Host tests: plain C and C++17 executables, no framework, no device. For
 # runtime code Ceedling cannot reach (uses std::thread/mutex) and that
 # needs no plc_main. Add a test by appending it to TESTS below.
+# The HMI plugin's socket and build tests need the editor's hmi_access.h: tests/host/hmi/run.sh.
 
 set -euo pipefail
 
@@ -29,6 +30,10 @@ TESTS=(
   "tests/host/test_can_plugin.c:core/src/drivers/plugins/native/can/can_config.c:core/src/drivers/plugins/native/can/can_socket.c:core/src/drivers/plugins/native/can/can_netlink.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
   "tests/host/test_can_rx.c:core/src/drivers/plugins/native/can/can_config.c:core/src/drivers/plugins/native/can/can_socket.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
   "tests/host/test_serial_plugin.c:core/src/drivers/plugins/native/plugin_logger.c:core/src/drivers/plugins/native/cjson/cJSON.c"
+  "tests/host/test_debug_write_journal.cpp:core/src/plc_app/debug_write_journal.cpp"
+  "tests/host/test_hmi_host_units.cpp:core/src/drivers/plugins/native/hmi/hmi_wire.c:core/src/drivers/plugins/native/hmi/hmi_values.c:core/src/drivers/plugins/native/hmi/hmi_codec.c"
+  "tests/host/test_plugin_seal.cpp:core/src/drivers/vpp_plugin_seal.c"
+  "tests/host/test_plc_switch_gate.cpp:core/src/plc_app/plc_switch.c"
 )
 
 failures=0

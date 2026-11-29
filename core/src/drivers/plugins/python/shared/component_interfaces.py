@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 """
@@ -153,6 +153,10 @@ class ISafeBufferAccess:
     def error_msg(self) -> str:
         """Error message if initialization failed"""
         pass
+
+    @abstractmethod
+    def invalidate(self) -> None:
+        """Make the accessor unusable: is_valid turns False, operations stop reaching the runtime"""
 
     # All the public methods from the original API must be implemented
     # See API_SPECIFICATION.md for complete list

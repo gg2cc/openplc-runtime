@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 """Behavioural tests for GET /api/version and GET /api/capabilities.
@@ -52,6 +52,7 @@ def test_capabilities_reports_runtime_version_and_editor_floor(client):
         "runtimeVersion": RUNTIME_VERSION,
         "minEditorVersion": MIN_EDITOR_VERSION,
         "projectSnapshot": True,
+        "hmi": True,
     }
 
 

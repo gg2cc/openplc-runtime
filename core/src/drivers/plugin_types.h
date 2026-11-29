@@ -1,4 +1,4 @@
-// SPDX-License-Identifier: MIT
+// SPDX-License-Identifier: GPL-3.0-only
 // Copyright (c) 2026 Autonomy®
 
 /**
@@ -19,6 +19,16 @@
 #define PLUGIN_TYPES_H
 
 #include "../lib/plc_image_types.h"
+/* The image table identities, so a plugin receiving the sizes array can name
+ * the entries it indexes rather than counting positions.
+ * Publishing a type costs no ABI: no struct gains a field and no offset
+ * moves, which is what CON06 guarantees pre-compiled plugins.
+ *
+ * A plugin built against an OLDER runtime will not find this header, so
+ * anything that must work on both — a VPP package, which ships and is built
+ * independently of the runtime on the device — carries its own constants and
+ * keeps them in the order documented there. */
+#include "../plc_app/image_table_id.h"
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdint.h>
@@ -30,6 +40,9 @@
  * through the central OpenPLC logging system. Messages logged through these
  * functions will appear in the OpenPLC Editor's log viewer.
  */
+/** Bytes of plugin_runtime_args_t.program_md5: 32 hex characters and the NUL. */
+#define PLUGIN_PROGRAM_MD5_SIZE 33
+
 typedef void (*plugin_log_info_func_t)(const char *fmt, ...);
 typedef void (*plugin_log_debug_func_t)(const char *fmt, ...);
 typedef void (*plugin_log_warn_func_t)(const char *fmt, ...);
@@ -114,12 +127,14 @@ typedef void (*plugin_request_plc_stop_func_t)(const char *reason);
  * transition path the socket START / STOP commands drive, so a plugin-initiated
  * run/stop is byte-for-byte the flow the editor already exercises.
  *
- * Refused while the stored mode-switch position is STOP (see
+ * Refused while the reported mode-switch position is STOP, or unknown because a
+ * switch owner has not reported since its last init (see
  * plugin_set_switch_position_func_t) -- hardware is authoritative regardless of
  * who asks. Non-blocking; `reason` is logged. Safe to call from any plugin
- * thread, including while the PLC is stopped: the runtime keeps every plugin
- * mapped across a stop, so this is how a hardware STOP -> RUN edge starts the
- * PLC again.
+ * thread, including while the PLC is stopped: a plugin that detaches from the
+ * I/O image on the stop (detach_image, see plugin_driver.h) stays initialised
+ * with its threads, so this is how a hardware STOP -> RUN edge starts the PLC
+ * again.
  *
  * Start and stop requests from any plugin thread, including threads started
  * by init(), are not acted on from boot-time plugin init until the boot
@@ -149,12 +164,27 @@ typedef void (*plugin_request_plc_start_func_t)(const char *reason);
  * this header stays free of the plc_app include tree. Idempotent, and safe to
  * call from any plugin thread.
  *
+ * SWITCH OWNERSHIP. Each plugin gets its own entry point here, so every report is
+ * attributed to the plugin that made it. A plugin becomes a switch owner the
+ * first time it reports, or before its init() when it exports the optional
+ * owns_mode_switch (plugin_driver.h), and stays one until it leaves the plugin
+ * configuration. While any owner has not reported since its last init(), the
+ * switch reads unknown and every start path fails closed: a start waits up to
+ * 2 s after the plugin re-init for the report and is refused without one. A
+ * de-initialised owner (cleanup) must report again from its next init(); one
+ * that detaches keeps its report. A plugin that never reports and does not
+ * declare ownership leaves every start ungated.
+ *
  * Sample the switch from a thread started in init() and torn down in cleanup(),
  * NOT in start_loop() / stop_loop(): the runtime calls stop_loop when the PLC
- * stops, which is precisely when the position matters most. Make that start
- * idempotent, because init() is re-entered on each PLC start. Reporting the
- * initial position from init() also gates the boot auto-start, so a device
- * powered up with its switch in STOP never starts and then bounces.
+ * stops, which is precisely when the position matters most. Export detach_image
+ * (plugin_driver.h) so that thread survives the stop: without it, or when it
+ * refuses, the runtime runs cleanup() on every stop and the switch goes unread
+ * until the next start. Make that start idempotent, because init() is
+ * re-entered on each PLC start. Report the initial position from init(): that
+ * gates the boot auto-start, so a device powered up with its switch in STOP
+ * never starts and then bounces, and it lets each start go ahead without the
+ * report wait.
  */
 typedef void (*plugin_set_switch_position_func_t)(int position);
 
@@ -206,6 +236,13 @@ typedef int (*plugin_get_plc_state_func_t)(void);
  *   and calls init() again, including the first start after power-on. Any
  *   thread started in init() must be joined in cleanup(), and init() must
  *   re-acquire whatever cleanup() released.
+ * - Every PLC stop calls stop_loop(), then, while the image is still
+ *   allocated, detach_image() when the plugin exports it. A plugin that detaches
+ *   stays initialised with its threads and holds no image, journal or debug
+ *   entry point until its next init(); every image access stays on threads
+ *   stop_loop() joins, and start_loop() is never called on it. Any other plugin
+ *   gets cleanup() on the stop. See plugin_detach_image_func_t in
+ *   plugin_driver.h.
  * - Start/stop requests from any plugin thread are not acted on from boot-time
  *   init() until the boot auto-start has decided.
  */
@@ -244,10 +281,39 @@ typedef struct
     plugin_debug_set_func_t         debug_set;
     plugin_debug_write_func_t       debug_write;
 
-    /* Plugin configuration */
+    /* Plugin configuration; conf/<plugin>.* ride-along files land in dirname() of this path */
     char plugin_specific_config_file_path[256];
 
-    /* Buffer size information */
+    /* THE SMALLEST TABLE, NOT THE ONLY ONE.
+     *
+     * The fourteen image tables no longer share a length. This field cannot
+     * say that -- CON06 guarantees pre-compiled plugins keep their field
+     * offsets, so it does not move -- and it is now the MINIMUM of the
+     * fourteen rather than the length they all happened to have.
+     *
+     * The minimum is the only safe answer for a consumer that still reads one
+     * number: bounding by it refuses an index that would have run off the end
+     * of the shortest table, where bounding by the largest would have read
+     * past every table below it. Under-permissive, never over.
+     *
+     * A plugin that wants the truth exports `set_image_sizes` (plugin_driver.h)
+     * and receives all fourteen before its init() runs. When every loaded
+     * plugin does, the image is allocated per table; when any does not, it is
+     * kept square for that run and this field is again the length they all
+     * have.
+     *
+     * Not marked deprecated yet, and the reason is not what an earlier draft
+     * of this comment claimed. The runtime core does build with -Werror
+     * (core/src/CMakeLists.txt), but the plugins do not: they are configured
+     * by their own cmake invocation and the VPP packages by a plain Makefile,
+     * so the attribute would produce warnings there, not a build failure.
+     *
+     * It is deferred because the field is still the RIGHT thing to read: on a
+     * square run it is the length every table has, and it is the only bound a
+     * plugin that has not adopted set_image_sizes can use. Deprecating it now
+     * would warn at correct code, including in packages that ship
+     * independently and must keep working against older runtimes. The
+     * attribute goes in once the symbol is universal. */
     int buffer_size;
     int bits_per_buffer;
 
@@ -283,6 +349,10 @@ typedef struct
     /* Current PLC state, for driving a status LED — see
      * plugin_get_plc_state_func_t. */
     plugin_get_plc_state_func_t get_plc_state;
+
+    /* MD5 of the running program (the value the debugger verifies), NUL terminated; empty when
+     * no program is loaded. */
+    char program_md5[PLUGIN_PROGRAM_MD5_SIZE];
 } plugin_runtime_args_t;
 
 #endif /* PLUGIN_TYPES_H */

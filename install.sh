@@ -1,5 +1,5 @@
 #!/bin/bash
-# SPDX-License-Identifier: MIT
+# SPDX-License-Identifier: GPL-3.0-only
 # Copyright (c) 2026 Autonomy®
 
 set -e
@@ -271,16 +271,16 @@ install_deps_apt() {
 # For yum-based distros (RHEL 7, CentOS 7, Amazon Linux)
 install_deps_yum() {
     yum install -y \
-        gcc gcc-c++ make cmake ccache \
-        python3 python3-devel python3-pip python3-venv \
+        gcc gcc-c++ make cmake ccache git \
+        python3 python3-devel python3-pip \
     && yum clean all
 }
 
 # For dnf-based distros (Fedora, RHEL 8+, CentOS Stream, Rocky Linux, AlmaLinux, Oracle Linux 8+)
 install_deps_dnf() {
     dnf install -y \
-        gcc gcc-c++ make cmake ccache \
-        python3 python3-devel python3-pip python3-venv \
+        gcc gcc-c++ make cmake ccache git \
+        python3 python3-devel python3-pip \
     && dnf clean all
 }
 
@@ -293,6 +293,7 @@ install_deps_pacman() {
         make \
         cmake \
         ccache \
+        git \
         pkgconf \
         python \
         python-pip \
@@ -303,7 +304,7 @@ install_deps_pacman() {
 install_deps_zypper() {
     zypper refresh && \
     zypper install -y \
-        gcc gcc-c++ make cmake ccache \
+        gcc gcc-c++ make cmake ccache git \
         python3 python3-devel python3-pip \
         pkg-config
 }
@@ -317,6 +318,7 @@ install_deps_apk() {
         make \
         cmake \
         ccache \
+        git \
         pkgconf \
         python3 python3-dev py3-pip
 }
@@ -594,7 +596,8 @@ build_native_plugins() {
 
 # EtherDOG, the EtherCAT master service supervised by the webserver. Its source stays in the install.
 ETHERDOG_REPO="${ETHERDOG_REPO:-git@github.com:Autonomy-Logic/EtherDOG.git}"
-ETHERDOG_REF="${ETHERDOG_REF:-main}"
+# A release tag: the runtime is tested against this EtherDOG and no other.
+ETHERDOG_REF="${ETHERDOG_REF:-v1.0.0}"
 
 configure_etherdog_ssh_urls() {
     local src="$1"
@@ -671,6 +674,11 @@ else
         mkdir -p /var/lib/openplc-runtime
         chmod 755 /var/lib/openplc-runtime
         log_info "Created persistent data directory at /var/lib/openplc-runtime"
+        if bash "$OPENPLC_DIR/scripts/hardware-id.sh" --store /var/lib/openplc-runtime/hardware-id; then
+            log_info "Hardware ID: $(head -n 1 /var/lib/openplc-runtime/hardware-id)"
+        else
+            log_warning "No hardware ID can be derived on this device; runtime licences cannot be bound to it."
+        fi
     fi
 fi
 
