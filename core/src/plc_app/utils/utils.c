@@ -10,6 +10,7 @@
 #include "rt_mutex.h"
 #include <errno.h>
 #include <pthread.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -132,7 +133,17 @@ void lock_memory(void)
 
 int init_rt_mutex(pthread_mutex_t *mutex)
 {
-    return rt_mutex_init(mutex) == 0 ? 0 : -1;
+    // return rt_mutex_init(mutex) == 0 ? 0 : -1; // 在doker运行环境下报错
+
+    if (!mutex)
+        return -1;
+
+    int rc = rt_mutex_init(mutex);
+    if (rc == 0)
+        return 0;
+
+    log_warn("[rt_mutex] PI init failed (%s), using a plain mutex.", strerror(rc));
+    return pthread_mutex_init(mutex, NULL) == 0 ? 0 : -1;
 }
 
 size_t parse_hex_string(const char *hex_string, uint8_t *data)
