@@ -114,6 +114,22 @@ The runtime supports dynamically loaded plugins for hardware I/O:
 
 **Documentation:** See `docs/PLUGIN_VENV_GUIDE.md` and `core/src/drivers/README.md`
 
+### Native SocketCAN reception
+
+Each opened CAN interface has its own RX thread, socket and frame-mapping configuration.
+An idle interface's 500 ms receive timeout does not delay reception on other interfaces.
+RX/TX counters and activity timestamps are atomic; RX threads write through the shared,
+multi-producer PLC Journal. CPU time and Journal capacity remain shared.
+Read errors increment the affected interface's counters and back off for 100 ms to avoid
+a failed socket busy-spinning; other RX threads continue independently.
+
+Stopping signals all RX threads before joining them, then closes their sockets. A partial
+thread-start failure uses the same cleanup path. Socket initialization fails if the receive
+timeout cannot be installed, so shutdown does not depend on an unbounded read.
+
+Transmission is unchanged: `cycle_end()` still sends frames sequentially across interfaces,
+with the existing cyclic/on-change triggers and optional BOOL enable.
+
 ## Security Architecture
 
 ### TLS/HTTPS

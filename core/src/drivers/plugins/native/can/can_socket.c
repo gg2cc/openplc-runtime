@@ -57,7 +57,13 @@ int can_socket_open(const char *ifname, plugin_logger_t *logger)
     struct timeval tv;
     tv.tv_sec  = 0;
     tv.tv_usec = 500000;
-    setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv));
+    if (setsockopt(s, SOL_SOCKET, SO_RCVTIMEO, (const char *)&tv, sizeof(tv)) < 0)
+    {
+        plugin_logger_error(logger, "Failed to set CAN receive timeout for %s: %s", ifname,
+                            strerror(errno));
+        close(s);
+        return -1;
+    }
 
     plugin_logger_info(logger, "SocketCAN socket bound successfully to %s (fd=%d)", ifname, s);
     return s;

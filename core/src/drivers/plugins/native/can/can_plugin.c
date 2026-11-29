@@ -10,6 +10,7 @@
 #include "plugin_logger.h"
 #include "plugin_types.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -22,13 +23,21 @@
 static plugin_runtime_args_t g_args;
 static plugin_logger_t g_logger;
 static can_config_t g_config;
-static int g_can_fds[MAX_CAN_INTERFACES];
-static int g_can_fd_count                        = 0;
-static uint64_t g_last_rx_ms[MAX_CAN_INTERFACES] = {0};
-static uint64_t g_last_tx_ms[MAX_CAN_INTERFACES] = {0};
+static atomic_int g_can_fds[MAX_CAN_INTERFACES];
+static atomic_int g_can_fd_count = 0;
+static atomic_uint_fast64_t g_last_rx_ms[MAX_CAN_INTERFACES];
+static atomic_uint_fast64_t g_last_tx_ms[MAX_CAN_INTERFACES];
 
-static pthread_t g_rx_thread;
-static volatile bool g_rx_running = false;
+typedef struct
+{
+    pthread_t thread;
+    bool started;
+    int iface_idx;
+    int fd;
+} can_rx_worker_t;
+
+static can_rx_worker_t g_rx_workers[MAX_CAN_INTERFACES];
+static atomic_bool g_rx_running = false;
 
 static int mapping_width(can_data_type_t type)
 {
@@ -71,14 +80,14 @@ static void store_payload_value(uint8_t *payload, int offset, int width, uint64_
 }
 
 /* Performance counters for get_stats */
-static uint64_t g_rx_count                               = 0;
-static uint64_t g_tx_count                               = 0;
-static uint64_t g_rx_errors                              = 0;
-static uint64_t g_tx_errors                              = 0;
-static uint64_t g_rx_count_by_iface[MAX_CAN_INTERFACES]  = {0};
-static uint64_t g_tx_count_by_iface[MAX_CAN_INTERFACES]  = {0};
-static uint64_t g_rx_errors_by_iface[MAX_CAN_INTERFACES] = {0};
-static uint64_t g_tx_errors_by_iface[MAX_CAN_INTERFACES] = {0};
+static atomic_uint_fast64_t g_rx_count  = 0;
+static atomic_uint_fast64_t g_tx_count  = 0;
+static atomic_uint_fast64_t g_rx_errors = 0;
+static atomic_uint_fast64_t g_tx_errors = 0;
+static atomic_uint_fast64_t g_rx_count_by_iface[MAX_CAN_INTERFACES];
+static atomic_uint_fast64_t g_tx_count_by_iface[MAX_CAN_INTERFACES];
+static atomic_uint_fast64_t g_rx_errors_by_iface[MAX_CAN_INTERFACES];
+static atomic_uint_fast64_t g_tx_errors_by_iface[MAX_CAN_INTERFACES];
 
 static uint64_t get_time_ms(void)
 {
@@ -121,8 +130,9 @@ static bool interface_data_ok(const can_interface_config_t *iface, int iface_idx
     uint32_t timeout_ms = iface->data_status_timeout_ms > 0 ? iface->data_status_timeout_ms : 3000U;
     uint64_t last_rx_ms = g_last_rx_ms[iface_idx];
     uint64_t last_tx_ms = g_last_tx_ms[iface_idx];
-    bool rx_ok          = last_rx_ms > 0 && now_ms - last_rx_ms <= timeout_ms;
-    bool tx_ok          = last_tx_ms > 0 && now_ms - last_tx_ms <= timeout_ms;
+    /* RX may publish a timestamp newer than the scan's time sample. */
+    bool rx_ok = last_rx_ms > 0 && (now_ms <= last_rx_ms || now_ms - last_rx_ms <= timeout_ms);
+    bool tx_ok = last_tx_ms > 0 && (now_ms <= last_tx_ms || now_ms - last_tx_ms <= timeout_ms);
     return rx_ok || tx_ok;
 }
 
@@ -141,8 +151,11 @@ static void update_status_outputs(uint64_t now_ms)
 
 static void *can_rx_thread_proc(void *arg)
 {
-    (void)arg;
-    plugin_logger_info(&g_logger, "CAN RX thread started");
+    const can_rx_worker_t *worker       = arg;
+    const int iface_idx                 = worker->iface_idx;
+    const int fd                        = worker->fd;
+    const can_interface_config_t *iface = &g_config.interfaces[iface_idx];
+    plugin_logger_info(&g_logger, "CAN RX thread started for %s", iface->hardware.interface);
 
     uint32_t can_id = 0;
     bool eff        = false;
@@ -150,110 +163,97 @@ static void *can_rx_thread_proc(void *arg)
     uint8_t dlc     = 0;
     uint8_t payload[8];
 
-    while (g_rx_running)
+    while (atomic_load_explicit(&g_rx_running, memory_order_acquire))
     {
-        bool any_fd_open = false;
-        for (int iface_idx = 0; iface_idx < g_config.interface_count; iface_idx++)
+        int res = can_socket_read(fd, &can_id, &eff, &rtr, &dlc, payload);
+        if (!atomic_load_explicit(&g_rx_running, memory_order_acquire))
+            break;
+        if (res < 0)
         {
-            int fd = g_can_fds[iface_idx];
-            if (fd < 0)
-            {
-                continue;
-            }
-            any_fd_open = true;
-
-            int res = can_socket_read(fd, &can_id, &eff, &rtr, &dlc, payload);
-            if (res < 0)
-            {
-                g_rx_errors++;
-                g_rx_errors_by_iface[iface_idx]++;
-                continue;
-            }
-
-            if (res > 0)
-            {
-                continue;
-            }
-
-            g_rx_count++;
-            g_rx_count_by_iface[iface_idx]++;
-            g_last_rx_ms[iface_idx] = get_time_ms();
-
-            can_interface_config_t *iface = &g_config.interfaces[iface_idx];
-            for (int i = 0; i < iface->rx_frame_count; i++)
-            {
-                can_rx_frame_config_t *frame = &iface->rx_frames[i];
-                if (frame->can_id == can_id && frame->eff == eff)
-                {
-                    for (int j = 0; j < frame->mapping_count; j++)
-                    {
-                        can_mapping_t *m = &frame->mappings[j];
-                        if (m->byte_offset + mapping_width(m->data_type) > dlc)
-                            continue;
-
-                        switch (m->data_type)
-                        {
-                        case CAN_DATA_BOOL:
-                        {
-                            int bit_val = (payload[m->byte_offset] >> m->plc_bit) & 0x01;
-                            if (g_args.journal_write_bool)
-                                g_args.journal_write_bool(m->journal_type, m->plc_index, m->plc_bit,
-                                                          bit_val);
-                            break;
-                        }
-                        case CAN_DATA_U8:
-                        case CAN_DATA_I8:
-                        {
-                            uint8_t val = payload[m->byte_offset];
-                            if (g_args.journal_write_byte)
-                                g_args.journal_write_byte(m->journal_type, m->plc_index, val);
-                            break;
-                        }
-                        case CAN_DATA_U16:
-                        case CAN_DATA_I16:
-                        {
-                            uint16_t val = (uint16_t)load_payload_value(
-                                payload, m->byte_offset, 2, frame->byte_order);
-                            if (g_args.journal_write_int)
-                                g_args.journal_write_int(m->journal_type, m->plc_index, (int)val);
-                            break;
-                        }
-                        case CAN_DATA_U32:
-                        case CAN_DATA_I32:
-                        case CAN_DATA_F32:
-                        {
-                            uint32_t val = (uint32_t)load_payload_value(
-                                payload, m->byte_offset, 4, frame->byte_order);
-                            if (g_args.journal_write_dint)
-                                g_args.journal_write_dint(m->journal_type, m->plc_index, val);
-                            break;
-                        }
-                        case CAN_DATA_U64:
-                        case CAN_DATA_I64:
-                        case CAN_DATA_F64:
-                        {
-                            uint64_t val = load_payload_value(payload, m->byte_offset, 8,
-                                                               frame->byte_order);
-                            if (g_args.journal_write_lint)
-                                g_args.journal_write_lint(m->journal_type, m->plc_index, val);
-                            break;
-                        }
-                        default:
-                            break;
-                        }
-                    }
-                    break;
-                }
-            }
+            g_rx_errors++;
+            g_rx_errors_by_iface[iface_idx]++;
+            /* A failed/down socket must not spin and starve the other RX workers. */
+            usleep(100000);
+            continue;
         }
 
-        if (!any_fd_open)
+        if (res > 0)
         {
-            usleep(100000);
+            continue;
+        }
+
+        g_rx_count++;
+        g_rx_count_by_iface[iface_idx]++;
+        g_last_rx_ms[iface_idx] = get_time_ms();
+
+        for (int i = 0; i < iface->rx_frame_count; i++)
+        {
+            const can_rx_frame_config_t *frame = &iface->rx_frames[i];
+            if (frame->can_id == can_id && frame->eff == eff)
+            {
+                for (int j = 0; j < frame->mapping_count; j++)
+                {
+                    const can_mapping_t *m = &frame->mappings[j];
+                    if (m->byte_offset + mapping_width(m->data_type) > dlc)
+                        continue;
+
+                    switch (m->data_type)
+                    {
+                    case CAN_DATA_BOOL:
+                    {
+                        int bit_val = (payload[m->byte_offset] >> m->plc_bit) & 0x01;
+                        if (g_args.journal_write_bool)
+                            g_args.journal_write_bool(m->journal_type, m->plc_index, m->plc_bit,
+                                                      bit_val);
+                        break;
+                    }
+                    case CAN_DATA_U8:
+                    case CAN_DATA_I8:
+                    {
+                        uint8_t val = payload[m->byte_offset];
+                        if (g_args.journal_write_byte)
+                            g_args.journal_write_byte(m->journal_type, m->plc_index, val);
+                        break;
+                    }
+                    case CAN_DATA_U16:
+                    case CAN_DATA_I16:
+                    {
+                        uint16_t val = (uint16_t)load_payload_value(payload, m->byte_offset, 2,
+                                                                    frame->byte_order);
+                        if (g_args.journal_write_int)
+                            g_args.journal_write_int(m->journal_type, m->plc_index, (int)val);
+                        break;
+                    }
+                    case CAN_DATA_U32:
+                    case CAN_DATA_I32:
+                    case CAN_DATA_F32:
+                    {
+                        uint32_t val = (uint32_t)load_payload_value(payload, m->byte_offset, 4,
+                                                                    frame->byte_order);
+                        if (g_args.journal_write_dint)
+                            g_args.journal_write_dint(m->journal_type, m->plc_index, val);
+                        break;
+                    }
+                    case CAN_DATA_U64:
+                    case CAN_DATA_I64:
+                    case CAN_DATA_F64:
+                    {
+                        uint64_t val =
+                            load_payload_value(payload, m->byte_offset, 8, frame->byte_order);
+                        if (g_args.journal_write_lint)
+                            g_args.journal_write_lint(m->journal_type, m->plc_index, val);
+                        break;
+                    }
+                    default:
+                        break;
+                    }
+                }
+                break;
+            }
         }
     }
 
-    plugin_logger_info(&g_logger, "CAN RX thread stopped");
+    plugin_logger_info(&g_logger, "CAN RX thread stopped for %s", iface->hardware.interface);
     return NULL;
 }
 
@@ -262,7 +262,8 @@ int init(void *args)
     if (!args)
         return -1;
 
-    memset(g_can_fds, -1, sizeof(g_can_fds));
+    for (int i = 0; i < MAX_CAN_INTERFACES; i++)
+        g_can_fds[i] = -1;
 
     /* Copy runtime args by value as required */
     memcpy(&g_args, args, sizeof(plugin_runtime_args_t));
@@ -321,6 +322,12 @@ int init(void *args)
 
 int start_loop(void)
 {
+    if (g_can_fd_count > 0)
+    {
+        plugin_logger_error(&g_logger, "CAN Plugin must be stopped before starting again");
+        return -1;
+    }
+
     if (g_config.interface_count <= 0)
     {
         plugin_logger_info(&g_logger, "No CAN interface configured; skipping CAN start");
@@ -330,13 +337,16 @@ int start_loop(void)
     plugin_logger_info(&g_logger, "Starting CAN Plugin for %d interfaces...",
                        g_config.interface_count);
 
-    memset(g_can_fds, -1, sizeof(g_can_fds));
-    memset(g_rx_count_by_iface, 0, sizeof(g_rx_count_by_iface));
-    memset(g_tx_count_by_iface, 0, sizeof(g_tx_count_by_iface));
-    memset(g_rx_errors_by_iface, 0, sizeof(g_rx_errors_by_iface));
-    memset(g_tx_errors_by_iface, 0, sizeof(g_tx_errors_by_iface));
-    memset(g_last_rx_ms, 0, sizeof(g_last_rx_ms));
-    memset(g_last_tx_ms, 0, sizeof(g_last_tx_ms));
+    for (int i = 0; i < MAX_CAN_INTERFACES; i++)
+    {
+        g_can_fds[i]            = -1;
+        g_rx_count_by_iface[i]  = 0;
+        g_tx_count_by_iface[i]  = 0;
+        g_rx_errors_by_iface[i] = 0;
+        g_tx_errors_by_iface[i] = 0;
+        g_last_rx_ms[i]         = 0;
+        g_last_tx_ms[i]         = 0;
+    }
     g_can_fd_count = 0;
 
     for (int iface_idx = 0; iface_idx < g_config.interface_count; iface_idx++)
@@ -368,22 +378,32 @@ int start_loop(void)
         return 0;
     }
 
-    if (!g_rx_running)
+    atomic_store_explicit(&g_rx_running, true, memory_order_release);
+    for (int iface_idx = 0; iface_idx < g_config.interface_count; iface_idx++)
     {
-        g_rx_running = true;
-        if (pthread_create(&g_rx_thread, NULL, can_rx_thread_proc, NULL) != 0)
+        int fd = g_can_fds[iface_idx];
+        if (fd < 0)
+            continue;
+
+        can_rx_worker_t *worker = &g_rx_workers[iface_idx];
+        worker->iface_idx       = iface_idx;
+        worker->fd              = fd;
+        int err                 = pthread_create(&worker->thread, NULL, can_rx_thread_proc, worker);
+        if (err != 0)
         {
-            plugin_logger_error(&g_logger, "Failed to create CAN RX thread");
-            g_rx_running = false;
+            plugin_logger_error(&g_logger, "Failed to create CAN RX thread for %s: %s",
+                                g_config.interfaces[iface_idx].hardware.interface, strerror(err));
+            stop_loop();
             return -1;
         }
+        worker->started = true;
     }
     return 0;
 }
 
 void cycle_start(void)
 {
-    /* Nothing to do here; RX thread writes asynchronously to Journal buffer */
+    /* RX workers write asynchronously to the shared Journal buffer. */
 }
 
 void cycle_end(void)
@@ -523,14 +543,30 @@ void cycle_end(void)
         g_args.image_unlock();
 }
 
-void stop_loop(void)
+static bool stop_can_interfaces(void)
 {
-    plugin_logger_info(&g_logger, "Stopping CAN Plugin...");
-    if (g_rx_running)
+    atomic_store_explicit(&g_rx_running, false, memory_order_release);
+    bool all_joined = true;
+    for (int i = 0; i < MAX_CAN_INTERFACES; i++)
     {
-        g_rx_running = false;
-        pthread_join(g_rx_thread, NULL);
+        can_rx_worker_t *worker = &g_rx_workers[i];
+        if (!worker->started)
+            continue;
+        int err = pthread_join(worker->thread, NULL);
+        if (err != 0)
+        {
+            plugin_logger_error(&g_logger, "Failed to join CAN RX thread for interface #%d: %s", i,
+                                strerror(err));
+            all_joined = false;
+        }
+        else
+        {
+            worker->started = false;
+        }
     }
+
+    if (!all_joined)
+        return false;
 
     for (int i = 0; i < g_config.interface_count; i++)
     {
@@ -541,13 +577,20 @@ void stop_loop(void)
         }
     }
     g_can_fd_count = 0;
-    memset(g_can_fds, -1, sizeof(g_can_fds));
+    return true;
+}
+
+void stop_loop(void)
+{
+    plugin_logger_info(&g_logger, "Stopping CAN Plugin...");
+    stop_can_interfaces();
 }
 
 void cleanup(void)
 {
     plugin_logger_info(&g_logger, "Cleaning up CAN Plugin...");
-    stop_loop();
+    if (!stop_can_interfaces())
+        return;
 
     can_config_free(&g_config);
 }
