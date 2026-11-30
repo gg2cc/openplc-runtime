@@ -176,7 +176,8 @@ def init_debug_websocket(app, unix_client_instance):
         engineio_logger=False,
         ping_timeout=60,
         ping_interval=25,
-        allow_upgrades=False,
+        # changed allow_upgrades to True to enable WebSocket upgrades
+        allow_upgrades=True,
     )
 
     @_socketio.on("connect", namespace="/api/debug")
