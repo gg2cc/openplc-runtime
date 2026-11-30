@@ -35,6 +35,11 @@ save the project, then compile/upload to Runtime v4. The upload includes
 `conf/serial.json`; the runtime registers/enables the plugin, including on
 installations whose existing `plugins.conf` predates this plugin.
 
+If the configuration path is empty or the JSON file is missing, the plugin logs
+an INFO message and skips serial initialization without blocking PLC startup.
+No serial workers are started in this state. Other file access errors and invalid
+configurations still fail initialization.
+
 Build this plugin separately using its Makefile. No Python serial package
 is required. For offline RK3562 cross-compilation, run
 from the runtime repository root:

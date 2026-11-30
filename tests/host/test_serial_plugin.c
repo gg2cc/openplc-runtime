@@ -29,6 +29,7 @@ static IEC_UINT *input_word_ptrs[1024], *output_word_ptrs[1024];
 static IEC_BOOL *output_bit_ptrs[1024][8];
 static char config_path[256], device_path[256];
 static atomic_bool reject_journal;
+static atomic_uint error_logs;
 
 static void lock_image(void)
 {
@@ -41,6 +42,12 @@ static void unlock_image(void)
 static void log_message(const char *format, ...)
 {
     (void)format;
+}
+
+static void log_error_message(const char *format, ...)
+{
+    (void)format;
+    atomic_fetch_add(&error_logs, 1);
 }
 
 static int write_byte(int type, int index, int value)
@@ -210,8 +217,18 @@ int main(void)
     runtime.journal_write_byte    = write_byte;
     runtime.journal_write_int     = write_word;
     runtime.log_info              = log_message;
-    runtime.log_error             = log_message;
+    runtime.log_error             = log_error_message;
     runtime.log_warn              = log_message;
+    assert(snprintf(runtime.plugin_specific_config_file_path,
+                    sizeof(runtime.plugin_specific_config_file_path), "%s", config_path) > 0);
+
+    assert(init(&runtime) == 0 && port_count == 0 && error_logs == 0);
+    assert(start_loop() == 0);
+    cleanup();
+    runtime.plugin_specific_config_file_path[0] = '\0';
+    assert(init(&runtime) == 0 && port_count == 0 && error_logs == 0);
+    assert(start_loop() == 0);
+    cleanup();
     assert(snprintf(runtime.plugin_specific_config_file_path,
                     sizeof(runtime.plugin_specific_config_file_path), "%s", config_path) > 0);
 
@@ -240,6 +257,14 @@ int main(void)
     assert(init(&runtime) == -1);
     cJSON_DeleteItemFromArray(array, 1);
     save_config(root);
+    assert(init(&runtime) == 0);
+
+    assert(snprintf(runtime.plugin_specific_config_file_path,
+                    sizeof(runtime.plugin_specific_config_file_path), "%s/child.json",
+                    config_path) > 0);
+    assert(init(&runtime) == -1);
+    assert(snprintf(runtime.plugin_specific_config_file_path,
+                    sizeof(runtime.plugin_specific_config_file_path), "%s", config_path) > 0);
     assert(init(&runtime) == 0);
 
     output_byte_ptrs[63] = NULL;
@@ -364,9 +389,21 @@ int main(void)
     assert(close(master) == 0);
     assert(unlink(device_path) == 0);
     assert(unlink(config_path) == 0);
+    unsigned errors_before = error_logs;
+    assert(init(&runtime) == 0 && port_count == 0 && error_logs == errors_before);
+    assert(start_loop() == 0);
+    for (int i = 0; i < MAX_PORTS; i++)
+        assert(!ports[i].started);
+    assert(get_stats(stats, sizeof(stats)) == 0);
+    statistics = cJSON_Parse(stats);
+    assert(statistics &&
+           cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(statistics, "fields")) == 0);
+    cJSON_Delete(statistics);
+    cleanup();
     assert(rmdir(directory) == 0);
     cJSON_Delete(root);
-    puts("serial: config validation, binary RX/TX, framing, edge trigger, journal failure, "
+    puts("serial: missing config skip, config validation, binary RX/TX, framing, edge trigger, "
+         "journal failure, "
          "reconnect, restart and legacy mode compatibility without driver ioctls passed");
     return 0;
 }

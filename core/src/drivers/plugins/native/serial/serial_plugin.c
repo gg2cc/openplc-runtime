@@ -190,10 +190,25 @@ int init(void *runtime_args)
         plugin_logger_error(&logger, "Required runtime buffer API is unavailable");
         return -1;
     }
-    FILE *file = fopen(args.plugin_specific_config_file_path, "rb");
+    port_count = 0;
+    const char *config_path = args.plugin_specific_config_file_path;
+    if (!config_path[0])
+    {
+        plugin_logger_info(&logger, "No serial config provided; skipping serial initialization");
+        return 0;
+    }
+    FILE *file = fopen(config_path, "rb");
     if (!file)
     {
-        plugin_logger_error(&logger, "Cannot open serial config: %s", strerror(errno));
+        if (errno == ENOENT)
+        {
+            plugin_logger_info(&logger,
+                               "Serial config file %s not found; skipping serial initialization",
+                               config_path);
+            return 0;
+        }
+        plugin_logger_error(&logger, "Cannot open serial config %s: %s", config_path,
+                            strerror(errno));
         return -1;
     }
     char config[32769];
@@ -206,7 +221,6 @@ int init(void *runtime_args)
     const cJSON *array = cJSON_GetObjectItemCaseSensitive(root, "ports");
     int count          = cJSON_GetArraySize(array);
     valid              = root && cJSON_IsArray(array) && count > 0 && count <= MAX_PORTS;
-    port_count         = 0;
     for (int i = 0; valid && i < count; i++)
     {
         memset(&ports[i], 0, sizeof(ports[i]));
