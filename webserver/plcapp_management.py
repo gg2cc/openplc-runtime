@@ -251,13 +251,14 @@ def update_plugin_configurations(generated_dir: str = "core/generated"):
     # Check if conf directory exists
     if not os.path.exists(conf_dir):
         build_state.log(
-            f"[INFO] No conf directory found in {generated_dir}, disabling all plugins\n"
+            f"[INFO] No conf directory found in {generated_dir}, "
+            "disabling plugins that require config files\n"
         )
-        # When there's no conf directory, disable all currently enabled plugins
+        # Configless hardware plugins keep their configured enabled state.
         plugins_updated = 0
         update_messages = []
         for plugin in plugins_config.plugins:
-            if plugin.enabled:
+            if plugin.enabled and plugin.config_path:
                 plugin.enabled = False
                 plugins_updated += 1
                 update_messages.append(f"Disabled plugin '{plugin.name}' (no conf directory found)")

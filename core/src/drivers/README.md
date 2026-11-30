@@ -298,6 +298,12 @@ my_native_plugin,./core/src/drivers/plugins/native/my_plugin.so,1,1,./config/my_
 *   `plugin_related_config_path`: (Optional) Path to a plugin-specific configuration file (e.g., `.ini`, `.json`, `.conf`).
 *   `venv_path`: (Optional, Python only) Path to a Python virtual environment for the plugin.
 
+After compilation, plugins with a configuration path are disabled if their project
+configuration is absent. Plugins with an empty configuration path, such as
+`huiz_amr_io`, retain their existing enabled state even when the uploaded project
+has no `conf/` directory. Defaults are copied from `plugins_default.conf` only
+when `plugins.conf` is missing; existing disabled entries are not reset to defaults.
+
 ### Loading Configuration in Code
 The configuration is loaded and managed by the plugin driver:
 ```c
