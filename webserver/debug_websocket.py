@@ -176,7 +176,8 @@ def init_debug_websocket(app, unix_client_instance):
         engineio_logger=False,
         ping_timeout=60,
         ping_interval=25,
-        allow_upgrades=False,
+        """ 改为 True , 从 http 升级为 websocket, 降低 cpu 占用率"""
+        allow_upgrades=True,
     )
 
     @_socketio.on("connect", namespace="/api/debug")
