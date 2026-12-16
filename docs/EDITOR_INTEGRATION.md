@@ -74,7 +74,25 @@ Authorization: Bearer <jwt_token>
 
 ### 4. Program Upload
 
-The Editor uploads the compiled program to the runtime:
+The current desktop Editor builds locally with the Windows-hosted AArch64 GNU
+toolchain, checks `precompiledRuntimeAbi` from `/api/capabilities`, and asks the
+user to confirm deployment. It uploads to `POST /api/upload-precompiled`, with
+`local-build/program.so`, optional `local-build/hmi.so`, and
+`local-build/runtime-abi.sha256` in the program ZIP. The Runtime validates these
+before stopping the PLC. It installs the program and HMI without compiling on
+the device; VPP drivers are not supported by this flow. Editor and Runtime
+sources must have matching ABI digests. The target's glibc and libstdc++ must
+also be compatible with the cross-toolchain; the digest does not check this.
+When either local compiler executable is missing, the Editor warns and falls
+back to the legacy source upload after confirmation and PLC stop. Other local
+build errors do not trigger fallback.
+
+If installation fails, program and HMI rename failures are rolled back where
+possible, but configuration and project-snapshot updates are not a single
+transaction with the binaries. The PLC remains stopped on a failed deployment;
+inspect the logs and redeploy before restarting.
+
+Older clients can still upload source for runtime-side compilation:
 
 **Endpoint:** `POST /api/upload-file`
 
@@ -94,7 +112,8 @@ The Editor uploads the compiled program to the runtime:
 
 ### 5. Compilation Monitoring
 
-The runtime compiles the uploaded program asynchronously. The Editor polls for status:
+For the legacy source endpoint, the runtime compiles asynchronously. The Editor
+polls for status:
 
 **Endpoint:** `GET /api/compilation-status`
 
@@ -252,6 +271,7 @@ fall back to `/api/version`; they see no minimum and refuse nothing.
 
 ### PLC Operations
 - `POST /api/upload-file` - Upload program ZIP file
+- `POST /api/upload-precompiled` - Validate and install a locally compiled program ZIP
 - `GET /api/compilation-status` - Get compilation status and logs
 - `GET /api/status` - Get PLC runtime status
 - `GET /api/start-plc` - Start PLC execution

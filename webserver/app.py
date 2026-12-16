@@ -27,7 +27,7 @@ from typing import Callable, Final, Optional
 import flask
 import flask_login
 
-from webserver import hardware_id, project_snapshot
+from webserver import hardware_id, precompiled_upload, project_snapshot
 from webserver.credentials import CertGen
 from webserver.debug_websocket import init_debug_websocket
 from webserver.discovery.discovery_routes import discovery_bp
@@ -106,8 +106,13 @@ HOSTNAME: Final[str] = "localhost"
 
 
 def handle_start_plc(data: dict) -> dict:
-    response = runtime_manager.start_plc()
-    return {"status": response}
+    if not _upload_lock.acquire(blocking=False):
+        return {"status": "COMMAND:BUSY"}
+    try:
+        response = runtime_manager.start_plc()
+        return {"status": response}
+    finally:
+        _upload_lock.release()
 
 
 def handle_stop_plc(data: dict) -> dict:
@@ -373,18 +378,26 @@ _upload_lock = threading.Lock()
 
 
 def handle_upload_file(data: dict) -> dict:
+    return _locked_upload(data, precompiled=False)
+
+
+def handle_upload_precompiled(data: dict) -> dict:
+    return _locked_upload(data, precompiled=True)
+
+
+def _locked_upload(data: dict, precompiled: bool) -> dict:
     if not _upload_lock.acquire(blocking=False):
         return {
             "UploadFileFail": "Another upload is in progress, please wait",
             "CompilationStatus": build_state.status.name,
         }
     try:
-        return _handle_upload_file(data)
+        return _handle_upload_file(data, precompiled=precompiled)
     finally:
         _upload_lock.release()
 
 
-def _handle_upload_file(data: dict) -> dict:
+def _handle_upload_file(data: dict, precompiled: bool = False) -> dict:
     """Checks, extracts and starts compiling an uploaded program.
 
     The upload's ``hmi/`` folder (docs/HMI.md) is checked before anything on the device changes;
@@ -414,6 +427,8 @@ def _handle_upload_file(data: dict) -> dict:
             "CompilationStatus": build_state.status.name,
         }
 
+    staging = None
+    snapshot_staged = False
     try:
         build_state.status = BuildStatus.UNZIPPING
         safe, valid_files = analyze_zip(zip_file)
@@ -461,8 +476,20 @@ def _handle_upload_file(data: dict) -> dict:
                 "CompilationStatus": build_state.status.name,
             }
 
-        # The Editor stops the PLC before uploading; other clients may not. Nothing below may
-        # run beside the old program: the EtherCAT bus configuration is staged next.
+        staged_program = staged_hmi = None
+        if precompiled:
+            os.makedirs("build", exist_ok=True)
+            staging = tempfile.TemporaryDirectory(prefix=".precompiled-", dir="build")
+            try:
+                staged_program, staged_hmi = precompiled_upload.stage(
+                    zip_file, extracted_names(valid_files), hmi_plan, Path(staging.name)
+                )
+            except precompiled_upload.PrecompiledUploadError as e:
+                build_state.status = BuildStatus.FAILED
+                build_state.log(f"[ERROR] Precompiled upload: {e}\n")
+                return {"UploadFileFail": str(e), "CompilationStatus": build_state.status.name}
+
+        # Nothing below may run beside the old program: EtherCAT configuration is staged next.
         stopped, was_running = ensure_plc_stopped(runtime_manager, timeout_s=PLC_STOP_TIMEOUT_S)
         if not stopped:
             build_state.status = BuildStatus.FAILED
@@ -519,6 +546,28 @@ def _handle_upload_file(data: dict) -> dict:
         # discards. Staging earlier risks leaving a snapshot behind if the
         # extract throws before the compile thread starts.
         snapshot_error = stage_project_snapshot()
+        snapshot_staged = True
+
+        if precompiled:
+            if staged_program is None:
+                raise RuntimeError("Precompiled program was not staged")
+            precompiled_upload.install_artifacts(staged_program, staged_hmi, hmi_plan.action, Path("build"))
+            vpp_output = Path("build/vpp")
+            if vpp_output.exists():
+                shutil.rmtree(vpp_output)
+            runtime_manager.reset_crash_tracking()
+            try:
+                project_snapshot.promote()
+            except Exception as e:  # Snapshot bookkeeping must not mask a successful installation.
+                build_state.log(f"[WARNING] Project snapshot bookkeeping failed: {e}\n")
+            build_state.status = BuildStatus.SUCCESS
+            build_state.exit_code = 0
+            build_state.log("[INFO] Precompiled program installed\n")
+            return {
+                "UploadFileFail": "",
+                "CompilationStatus": build_state.status.name,
+                "ProjectSnapshotWarning": snapshot_error,
+            }
 
         # Start compilation in a separate thread
         build_state.status = BuildStatus.COMPILING
@@ -555,6 +604,11 @@ def _handle_upload_file(data: dict) -> dict:
             "UploadFileFail": f"Unexpected error: {e}",
             "CompilationStatus": build_state.status.name,
         }
+    finally:
+        if precompiled and snapshot_staged and build_state.status != BuildStatus.SUCCESS:
+            project_snapshot.discard_staged()
+        if staging is not None:
+            staging.cleanup()
 
 
 def handle_plugin_command(data: dict) -> dict:
@@ -571,6 +625,7 @@ def handle_plugin_command(data: dict) -> dict:
 
 POST_HANDLERS: dict[str, Callable[[dict], dict]] = {
     "upload-file": handle_upload_file,
+    "upload-precompiled": handle_upload_precompiled,
     "plugin-command": handle_plugin_command,
 }
 

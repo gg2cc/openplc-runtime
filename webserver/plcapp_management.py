@@ -387,19 +387,22 @@ def _wait_for_plc_idle(runtime_manager: RuntimeManager, timeout_s: float) -> boo
 def ensure_plc_stopped(runtime_manager: RuntimeManager, timeout_s: float) -> tuple[bool, bool]:
     """Stop the PLC if it is running and wait until it has stopped.
 
-    Returns (stopped, was_running). stopped is False when the PLC still runs or is still in a
-    transition after timeout_s. A runtime that cannot be reached counts as stopped: no
-    program runs.
+    Returns (stopped, was_running). stopped is False if the runtime cannot confirm a
+    stopped state, including when it cannot be reached or is still transitioning.
     """
     if not _wait_for_plc_idle(runtime_manager, timeout_s):
         return False, False
-    if "RUNNING" not in (runtime_manager.status_plc() or "").upper():
+    status = (runtime_manager.status_plc() or "").strip().upper()
+    stopped_states = {"STATUS:STOPPED", "STATUS:EMPTY", "STATUS:INIT", "STATUS:ERROR"}
+    if status in stopped_states:
         return True, False
+    if status != "STATUS:RUNNING":
+        return False, False
     runtime_manager.stop_plc()
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        resp = (runtime_manager.status_plc() or "").upper()
-        if "RUNNING" not in resp and "TRANSITIONING" not in resp:
+        resp = (runtime_manager.status_plc() or "").strip().upper()
+        if resp in stopped_states:
             return True, True
         time.sleep(0.1)
     return False, True

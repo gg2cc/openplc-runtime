@@ -5,6 +5,7 @@ import base64
 import json
 import os
 import threading
+from pathlib import Path
 from typing import Callable, ClassVar, Optional
 
 from flask import Blueprint, Flask, current_app, jsonify, request
@@ -22,7 +23,7 @@ from sqlalchemy.exc import IntegrityError
 from werkzeug.security import check_password_hash, generate_password_hash
 
 import webserver.config
-from webserver import hardware_id, project_snapshot, runtime_license, sessions
+from webserver import hardware_id, precompiled_upload, project_snapshot, runtime_license, sessions
 from webserver.access import (
     ADMIN_ROLE,
     ENGINEER_ROLE,
@@ -134,6 +135,11 @@ def restapi_capabilities():
                 Uploads may carry an hmi/ folder (docs/HMI.md); runtimes without this
                 capability refuse its files
     """
+    try:
+        precompiled_abi = precompiled_upload.runtime_source_abi(Path("."))
+    except OSError as e:
+        logger.warning("Cannot advertise precompiled upload capability: %s", e)
+        precompiled_abi = None
     return (
         jsonify(
             {
@@ -144,6 +150,7 @@ def restapi_capabilities():
                 # this endpoint, so a client can decide before logging in.
                 "projectSnapshot": True,
                 "hmi": True,
+                "precompiledRuntimeAbi": precompiled_abi,
             }
         ),
         200,

@@ -46,13 +46,17 @@ def test_version_is_reachable_without_a_token(client):
 # --- payload --------------------------------------------------------------
 
 
-def test_capabilities_reports_runtime_version_and_editor_floor(client):
+def test_capabilities_reports_runtime_version_and_editor_floor(client, monkeypatch):
+    from webserver import precompiled_upload
+
+    monkeypatch.setattr(precompiled_upload, "runtime_source_abi", lambda _root: "a" * 64)
     body = client.get("/api/capabilities").get_json()
     assert body == {
         "runtimeVersion": RUNTIME_VERSION,
         "minEditorVersion": MIN_EDITOR_VERSION,
         "projectSnapshot": True,
         "hmi": True,
+        "precompiledRuntimeAbi": "a" * 64,
     }
 
 
