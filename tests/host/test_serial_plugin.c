@@ -29,7 +29,7 @@ static IEC_UINT *input_word_ptrs[1024], *output_word_ptrs[1024];
 static IEC_BOOL *output_bit_ptrs[1024][8];
 static char config_path[256], device_path[256];
 static atomic_bool reject_journal;
-static atomic_uint error_logs;
+static atomic_uint error_logs, warn_logs;
 
 static void lock_image(void)
 {
@@ -48,6 +48,12 @@ static void log_error_message(const char *format, ...)
 {
     (void)format;
     atomic_fetch_add(&error_logs, 1);
+}
+
+static void log_warn_message(const char *format, ...)
+{
+    (void)format;
+    atomic_fetch_add(&warn_logs, 1);
 }
 
 static int write_byte(int type, int index, int value)
@@ -218,7 +224,7 @@ int main(void)
     runtime.journal_write_int     = write_word;
     runtime.log_info              = log_message;
     runtime.log_error             = log_error_message;
-    runtime.log_warn              = log_message;
+    runtime.log_warn              = log_warn_message;
     assert(snprintf(runtime.plugin_specific_config_file_path,
                     sizeof(runtime.plugin_specific_config_file_path), "%s", config_path) > 0);
 
@@ -258,6 +264,37 @@ int main(void)
     cJSON_DeleteItemFromArray(array, 1);
     save_config(root);
     assert(init(&runtime) == 0);
+
+    cJSON_DeleteItemFromObject(port, "rx_address");
+    save_config(root);
+    assert(init(&runtime) == -1);
+    assert(cJSON_AddStringToObject(port, "rx_address", "%IB0"));
+    cJSON_DeleteItemFromObject(port, "rx_address");
+    cJSON_DeleteItemFromObject(port, "rx_capacity");
+    cJSON_DeleteItemFromObject(port, "rx_length_address");
+    cJSON_DeleteItemFromObject(port, "rx_sequence_address");
+    cJSON_DeleteItemFromObject(port, "idle_gap_ms");
+    assert(cJSON_AddBoolToObject(port, "dmx512_enabled", true));
+    save_config(root);
+    unsigned warnings_before = atomic_load(&warn_logs);
+    assert(init(&runtime) == 0 && ports[0].rx_enabled == false);
+    assert(atomic_load(&warn_logs) == warnings_before + 1);
+    input_byte_ptrs[0] = NULL;
+    input_word_ptrs[0] = NULL;
+    input_word_ptrs[1] = NULL;
+    assert(start_loop() == 0);
+    wait_connected(true);
+    cleanup();
+    input_byte_ptrs[0] = &input_bytes[0];
+    input_word_ptrs[0] = &input_words[0];
+    input_word_ptrs[1] = &input_words[1];
+    assert(cJSON_AddStringToObject(port, "rx_address", "%IB0"));
+    assert(cJSON_AddNumberToObject(port, "rx_capacity", 64));
+    assert(cJSON_AddStringToObject(port, "rx_length_address", "%IW0"));
+    assert(cJSON_AddStringToObject(port, "rx_sequence_address", "%IW1"));
+    assert(cJSON_AddNumberToObject(port, "idle_gap_ms", 20));
+    save_config(root);
+    assert(init(&runtime) == 0 && ports[0].rx_enabled == true);
 
     assert(snprintf(runtime.plugin_specific_config_file_path,
                     sizeof(runtime.plugin_specific_config_file_path), "%s/child.json",

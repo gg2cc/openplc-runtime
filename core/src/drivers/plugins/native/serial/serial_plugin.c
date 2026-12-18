@@ -24,6 +24,7 @@ typedef struct
     speed_t speed;
     int data_bits, stop_bits;
     char parity;
+    bool rx_enabled;
     int rx_start, rx_capacity, rx_length, rx_sequence;
     int tx_start, tx_capacity, tx_length, tx_trigger, tx_bit, tx_sequence;
     int status, idle_gap_ms, tx_timeout_ms;
@@ -126,28 +127,40 @@ static bool parse_port(const cJSON *obj, serial_port_t *port)
     const char *device = text(obj, "serial_port");
     const char *parity = text(obj, "parity");
     int baud;
+    const cJSON *rx_address_item = cJSON_GetObjectItemCaseSensitive(obj, "rx_address");
+    const cJSON *rx_capacity_item = cJSON_GetObjectItemCaseSensitive(obj, "rx_capacity");
+    const cJSON *rx_length_item = cJSON_GetObjectItemCaseSensitive(obj, "rx_length_address");
+    const cJSON *rx_sequence_item = cJSON_GetObjectItemCaseSensitive(obj, "rx_sequence_address");
+    const cJSON *idle_gap_item = cJSON_GetObjectItemCaseSensitive(obj, "idle_gap_ms");
+    int rx_field_count = (rx_address_item != NULL) + (rx_capacity_item != NULL) +
+                         (rx_length_item != NULL) + (rx_sequence_item != NULL) +
+                         (idle_gap_item != NULL);
+    if (rx_field_count != 0 && rx_field_count != 5)
+        return false;
+    port->rx_enabled = rx_field_count == 5;
     if (!device || !device[0] || strlen(device) >= sizeof(port->device) || !parity ||
         strlen(parity) != 1 || !strchr("NEO", parity[0]) ||
         !number(obj, "baud_rate", 1200, 230400, &baud) || !(port->speed = baud_speed(baud)) ||
         !number(obj, "data_bits", 7, 8, &port->data_bits) ||
         !number(obj, "stop_bits", 1, 2, &port->stop_bits) ||
-        !number(obj, "rx_capacity", 1, MAX_BYTES, &port->rx_capacity) ||
         !number(obj, "tx_capacity", 1, MAX_BYTES, &port->tx_capacity) ||
-        !number(obj, "idle_gap_ms", 1, 1000, &port->idle_gap_ms) ||
         !number(obj, "tx_timeout_ms", 10, 60000, &port->tx_timeout_ms) ||
-        !address(obj, "rx_address", "%IB", &port->rx_start) ||
-        !address(obj, "rx_length_address", "%IW", &port->rx_length) ||
-        !address(obj, "rx_sequence_address", "%IW", &port->rx_sequence) ||
         !address(obj, "tx_address", "%QB", &port->tx_start) ||
         !address(obj, "tx_length_address", "%QW", &port->tx_length) ||
         !trigger_address(obj, port) ||
         !address(obj, "tx_sequence_address", "%IW", &port->tx_sequence) ||
         !address(obj, "status_address", "%IB", &port->status) ||
-        port->rx_capacity > args.buffer_size - port->rx_start ||
         port->tx_capacity > args.buffer_size - port->tx_start ||
-        (port->status >= port->rx_start && port->status < port->rx_start + port->rx_capacity) ||
-        port->rx_length == port->rx_sequence || port->rx_length == port->tx_sequence ||
-        port->rx_sequence == port->tx_sequence)
+        (port->rx_enabled &&
+         (!number(obj, "rx_capacity", 1, MAX_BYTES, &port->rx_capacity) ||
+          !number(obj, "idle_gap_ms", 1, 1000, &port->idle_gap_ms) ||
+          !address(obj, "rx_address", "%IB", &port->rx_start) ||
+          !address(obj, "rx_length_address", "%IW", &port->rx_length) ||
+          !address(obj, "rx_sequence_address", "%IW", &port->rx_sequence) ||
+          port->rx_capacity > args.buffer_size - port->rx_start ||
+          (port->status >= port->rx_start && port->status < port->rx_start + port->rx_capacity) ||
+          port->rx_length == port->rx_sequence || port->rx_length == port->tx_sequence ||
+          port->rx_sequence == port->tx_sequence)))
         return false;
     memcpy(port->device, device, strlen(device) + 1);
     port->parity = parity[0];
@@ -161,16 +174,20 @@ static bool overlaps(int a, int an, int b, int bn)
 
 static bool conflicts(const serial_port_t *a, const serial_port_t *b)
 {
-    int aw[] = {a->rx_length, a->rx_sequence, a->tx_sequence};
-    int bw[] = {b->rx_length, b->rx_sequence, b->tx_sequence};
-    for (int i = 0; i < 3; i++)
-        for (int j = 0; j < 3; j++)
+    int aw[] = {a->tx_sequence, a->rx_length, a->rx_sequence};
+    int bw[] = {b->tx_sequence, b->rx_length, b->rx_sequence};
+    int an = a->rx_enabled ? 3 : 1;
+    int bn = b->rx_enabled ? 3 : 1;
+    for (int i = 0; i < an; i++)
+        for (int j = 0; j < bn; j++)
             if (aw[i] == bw[j])
                 return true;
     return strcmp(a->device, b->device) == 0 ||
-           overlaps(a->rx_start, a->rx_capacity, b->rx_start, b->rx_capacity) ||
-           overlaps(a->status, 1, b->rx_start, b->rx_capacity) ||
-           overlaps(b->status, 1, a->rx_start, a->rx_capacity) || a->status == b->status ||
+           (a->rx_enabled && b->rx_enabled &&
+            overlaps(a->rx_start, a->rx_capacity, b->rx_start, b->rx_capacity)) ||
+           (b->rx_enabled && overlaps(a->status, 1, b->rx_start, b->rx_capacity)) ||
+           (a->rx_enabled && overlaps(b->status, 1, a->rx_start, a->rx_capacity)) ||
+           a->status == b->status ||
            overlaps(a->tx_start, a->tx_capacity, b->tx_start, b->tx_capacity) ||
            a->tx_length == b->tx_length ||
            (a->tx_trigger == b->tx_trigger && a->tx_bit == b->tx_bit);
@@ -240,6 +257,11 @@ int init(void *runtime_args)
         return -1;
     }
     port_count = count;
+    for (int i = 0; i < port_count; i++)
+        if (!ports[i].rx_enabled)
+            plugin_logger_warn(&logger,
+                               "%s: RX is disabled because all RX mapping fields are missing",
+                               ports[i].device);
     plugin_logger_info(&logger, "Serial config loaded successfully");
     return 0;
 }
@@ -421,18 +443,18 @@ static void *serial_worker(void *context)
             plugin_logger_info(&logger, "%s: serial port connected", port->device);
         }
 
-        struct pollfd pfd = {fd, POLLIN, 0};
-        int wait_ms       = port->idle_gap_ms < 5 ? port->idle_gap_ms : 5;
+        struct pollfd pfd = {fd, port->rx_enabled ? POLLIN : 0, 0};
+        int wait_ms       = port->rx_enabled && port->idle_gap_ms < 5 ? port->idle_gap_ms : 5;
         int result        = poll(&pfd, 1, wait_ms);
         if ((result < 0 && errno != EINTR) || (pfd.revents & (POLLERR | POLLHUP | POLLNVAL)))
             goto disconnected;
-        if (rx_size && now_ms() - last_rx >= (uint64_t)port->idle_gap_ms)
+        if (port->rx_enabled && rx_size && now_ms() - last_rx >= (uint64_t)port->idle_gap_ms)
         {
             if (publish_rx(port, rx, rx_size))
                 set_status(port, 0);
             rx_size = 0;
         }
-        if (pfd.revents & POLLIN)
+        if (port->rx_enabled && (pfd.revents & POLLIN))
         {
             ssize_t received = read(fd, rx + rx_size, (size_t)(port->rx_capacity - rx_size));
             if (received < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
@@ -443,7 +465,7 @@ static void *serial_worker(void *context)
                 last_rx = now_ms();
             }
         }
-        if (rx_size &&
+        if (port->rx_enabled && rx_size &&
             (rx_size == port->rx_capacity || now_ms() - last_rx >= (uint64_t)port->idle_gap_ms))
         {
             if (publish_rx(port, rx, rx_size))
@@ -522,11 +544,12 @@ int start_loop(void)
         args.image_lock();
         mapped = args.int_output[ports[i].tx_length] &&
                  args.bool_output[ports[i].tx_trigger][ports[i].tx_bit] &&
-                 args.int_input[ports[i].rx_length] && args.int_input[ports[i].rx_sequence] &&
                  args.int_input[ports[i].tx_sequence] && args.byte_input[ports[i].status];
+        if (mapped && ports[i].rx_enabled)
+            mapped = args.int_input[ports[i].rx_length] && args.int_input[ports[i].rx_sequence];
         for (int j = 0; mapped && j < ports[i].tx_capacity; j++)
             mapped = args.byte_output[ports[i].tx_start + j] != NULL;
-        for (int j = 0; mapped && j < ports[i].rx_capacity; j++)
+        for (int j = 0; mapped && ports[i].rx_enabled && j < ports[i].rx_capacity; j++)
             mapped = args.byte_input[ports[i].rx_start + j] != NULL;
         args.image_unlock();
         if (!mapped)
@@ -539,8 +562,9 @@ int start_loop(void)
         }
         atomic_store(&ports[i].rx_frames, 0);
         atomic_store(&ports[i].tx_frames, 0);
-        if (args.journal_write_int(5, ports[i].rx_length, 0) != 0 ||
-            args.journal_write_int(5, ports[i].rx_sequence, 0) != 0 ||
+        if ((ports[i].rx_enabled &&
+             (args.journal_write_int(5, ports[i].rx_length, 0) != 0 ||
+              args.journal_write_int(5, ports[i].rx_sequence, 0) != 0)) ||
             args.journal_write_int(5, ports[i].tx_sequence, 0) != 0)
         {
             plugin_logger_error(&logger, "%s: cannot reset serial metadata", ports[i].device);
