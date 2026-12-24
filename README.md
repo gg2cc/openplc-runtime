@@ -152,6 +152,7 @@ docker pull ghcr.io/autonomy-logic/openplc-runtime:latest
 docker run -d \
   --name openplc-runtime \
   -p 8443:8443 \
+  -p 8088:8088 \
   --cap-add=SYS_NICE \
   --cap-add=SYS_RESOURCE \
   -v openplc-runtime-data:/var/run/runtime \
@@ -175,6 +176,7 @@ docker load -i /userdata/openplc-runtime-aarch64.tar.gz
 docker run -d \
   --name openplc-runtime \
   -p 8443:8443 \
+  -p 8088:8088 \
   --cap-add=SYS_NICE \
   --cap-add=SYS_RESOURCE \
   -v openplc-runtime-data:/var/run/runtime \
@@ -206,7 +208,30 @@ docker system prune -a --volumes
 ```
 
 
-The runtime will start and listen on port 8443 for connections from the OpenPLC Editor. **Do not open https://localhost:8443 in a browser** - there is no web interface there as there was on the v3 runtime. Instead, open the OpenPLC Editor desktop application and configure the runtime IP address and credentials to connect.
+The runtime listens on HTTPS port 8443 for OpenPLC Editor connections. After uploading an HMI,
+open `http://<runtime-ip>:8088/` in a browser and sign in with a runtime account. For example:
+`http://192.168.1.100:8088/`.
+
+**HTTP is unencrypted:** passwords, access tokens and HMI values and commands can be observed or
+modified on the network. Use the HTTP port only on an isolated, trusted LAN; do not expose it to the
+internet. Captured credentials can also grant access to the HTTPS management API. The existing
+HTTPS port 8443 remains available for the Editor and for `https://<runtime-ip>:8443/hmi/`.
+When using Docker, rebuild the image and recreate the container with `-p 8088:8088` to enable
+the new port; changing the source or restarting an old container is not sufficient.
+
+Set `OPENPLC_HMI_HTTP_PORT` to an integer from 1 to 65535, except HTTPS port 8443, to use a different
+HTTP port. An invalid value or a port already in use is logged and disables the HTTP listener;
+HTTPS remains available.
+For a native systemd installation, run `systemctl edit openplc-runtime.service` and add:
+
+```ini
+[Service]
+Environment="OPENPLC_HMI_HTTP_PORT=8088"
+```
+
+Save and restart the service for the setting to take effect; restarting interrupts the PLC, so
+choose a safe time. For Docker, set the variable with `-e OPENPLC_HMI_HTTP_PORT=9090` and publish
+the corresponding container port, for example `-p 9090:9090`.
 
 **Prebuilt Binaries:** amd64, arm64, armv7
 
@@ -395,6 +420,7 @@ docker pull ghcr.io/autonomy-logic/openplc-runtime:latest
 docker run -d \
   --name openplc-runtime \
   -p 8443:8443 \
+  -p 8088:8088 \
   -v openplc-runtime-data:/var/run/runtime \
   ghcr.io/autonomy-logic/openplc-runtime:latest
 
@@ -418,6 +444,7 @@ services:
     container_name: openplc-runtime
     ports:
       - "8443:8443"
+      - "8088:8088"
     volumes:
       - openplc-runtime-data:/var/run/runtime
     restart: unless-stopped

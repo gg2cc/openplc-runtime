@@ -11,6 +11,8 @@ acknowledgements, refusals, and the statuses a viewer sees as the host comes and
 """
 
 import hashlib
+import http.client
+import json
 import os
 import random
 import shutil
@@ -30,6 +32,7 @@ from flask_jwt_extended import create_access_token, decode_token
 
 from webserver import hmi_proxy as hp
 from webserver import restapi
+from webserver.hmi_http import configured_hmi_http_port, start_hmi_http
 
 NS = hp.NAMESPACE
 ROLES = ("admin", "engineer", "operator", "viewer")
@@ -1272,3 +1275,129 @@ def test_an_owner_only_folder_is_accepted_on_linux(tmp_path):
 def test_a_folder_of_another_user_is_refused_everywhere(tmp_path, platform):
     info = _folder_stat(tmp_path, 0o700)
     assert not hp.socket_dir_private(info, info.st_uid + 1, platform)
+
+
+def test_http_port_defaults_to_8088(monkeypatch):
+    monkeypatch.delenv("OPENPLC_HMI_HTTP_PORT", raising=False)
+    assert configured_hmi_http_port() == 8088
+
+
+@pytest.mark.parametrize(("value", "expected"), [("1", 1), ("65535", 65535), (" 09090 ", 9090)])
+def test_valid_configured_http_port(monkeypatch, value, expected):
+    monkeypatch.setenv("OPENPLC_HMI_HTTP_PORT", value)
+    assert configured_hmi_http_port() == expected
+
+
+@pytest.mark.parametrize("value", ["", "abc", "-1", "0", "65536", "8443", "8.0", "９０"])
+def test_invalid_http_port_is_rejected(monkeypatch, value):
+    monkeypatch.setenv("OPENPLC_HMI_HTTP_PORT", value)
+    with pytest.raises(ValueError, match="OPENPLC_HMI_HTTP_PORT"):
+        configured_hmi_http_port()
+
+
+def test_configured_http_port_listens(app, monkeypatch):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        port = reservation.getsockname()[1]
+    monkeypatch.setenv("OPENPLC_HMI_HTTP_PORT", str(port))
+    server, thread = start_hmi_http(app, host="127.0.0.1", port=configured_hmi_http_port())
+    conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+    try:
+        conn.request("GET", "/")
+        response = conn.getresponse()
+        assert response.status == 302
+        assert response.getheader("Location") == "/hmi/"
+        response.read()
+    finally:
+        conn.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+
+
+def test_http_port_in_use_is_reported(app):
+    with socket.socket() as reservation:
+        reservation.bind(("127.0.0.1", 0))
+        reservation.listen()
+        with pytest.raises((OSError, SystemExit)):
+            start_hmi_http(app, host="127.0.0.1", port=reservation.getsockname()[1])
+
+
+def test_http_hmi_login_assets_and_websocket(app, admin_token, host, fast, sock_path, hmi_dir, monkeypatch):
+    from simple_websocket import Client
+
+    monkeypatch.setattr(app, "wsgi_app", app.__class__.wsgi_app.__get__(app))
+    socketio = flask_socketio.SocketIO(app, async_mode="threading")
+    proxy = hp.init_hmi_proxy(app, socketio)
+    server, thread = start_hmi_http(app, host="127.0.0.1", port=0)
+    conn = http.client.HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+    ws = None
+    try:
+        conn.request("GET", "/")
+        response = conn.getresponse()
+        assert response.status == 302
+        assert response.getheader("Location") == "/hmi/"
+        response.read()
+
+        conn.request("GET", "/hmi/")
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.read() == b"<!doctype html>"
+
+        conn.request(
+            "POST", "/api/login",
+            body=json.dumps({"username": "admin", "password": "admin-pass"}),
+            headers={"Content-Type": "application/json"},
+        )
+        response = conn.getresponse()
+        assert response.status == 200
+        token = json.loads(response.read())["access_token"]
+
+        conn.request("GET", "/hmi/hmi.wasm", headers={"Authorization": f"Bearer {token}"})
+        response = conn.getresponse()
+        assert response.status == 200
+        assert response.read() == WASM
+
+        conn.request("GET", "/api/version")
+        response = conn.getresponse()
+        assert response.status == 404
+        response.read()
+
+        conn.request("GET", "/socket.io/?EIO=4&transport=polling")
+        response = conn.getresponse()
+        assert response.status == 200
+        handshake = response.read().decode()
+        assert handshake.startswith("0")
+        sid = json.loads(handshake[1:])["sid"]
+        polling_path = f"/socket.io/?EIO=4&transport=polling&sid={sid}"
+        conn.request(
+            "POST", polling_path,
+            body='40/api/hmi,' + json.dumps({"token": token}),
+            headers={"Content-Type": "text/plain"},
+        )
+        response = conn.getresponse()
+        assert response.status == 200
+        response.read()
+        conn.request("GET", polling_path)
+        response = conn.getresponse()
+        assert response.status == 200
+        assert "40/api/hmi," in response.read().decode()
+
+        ws = Client.connect(f"ws://127.0.0.1:{server.server_port}/socket.io/?EIO=4&transport=websocket")
+        assert ws.receive(timeout=5).startswith("0")
+        ws.send('40/api/hmi,' + json.dumps({"token": token}))
+        assert ws.receive(timeout=5).startswith("40/api/hmi,")
+        ws.send('42/api/hmi,["in",{"t":"o","n":0}]')
+        assert wait_for(lambda: host.of_type(hp.MSG_OPEN))
+        assert '"state":"live"' in ws.receive(timeout=5)
+        bit = {"t": "b", "h": hashlib.sha256(WASM).hexdigest(), "g": 4, "b": 2, "v": 1, "n": 1}
+        ws.send("42/api/hmi," + json.dumps(["in", bit]))
+        assert wait_for(lambda: host.of_type(hp.MSG_BIT))
+    finally:
+        if ws is not None:
+            ws.close()
+        conn.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+        proxy.shutdown()

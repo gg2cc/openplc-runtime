@@ -37,7 +37,7 @@ LABEL org.opencontainers.image.base.name="ghcr.io/autonomy-logic/openplc-runtime
 ARG RUNTIME_VERSION=dev
 ENV RUNTIME_VERSION=${RUNTIME_VERSION}
 
-EXPOSE 8443
+EXPOSE 8088 8443
 
 HEALTHCHECK --interval=30s --timeout=10s --start-period=90s --retries=3 \
     CMD curl -kfsS https://127.0.0.1:8443/api/version >/dev/null || exit 1

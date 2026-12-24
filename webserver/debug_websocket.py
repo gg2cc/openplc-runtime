@@ -19,6 +19,7 @@ from jwt import PyJWTError
 
 from webserver import sessions
 from webserver.access import may
+from webserver.hmi_http import HTTP_HMI_REQUEST
 from webserver.logger import get_logger
 
 # Share restapi's JWT manager (blacklist + subject lookup) by importing its
@@ -184,6 +185,9 @@ def init_debug_websocket(app, unix_client_instance):
     @_socketio.on("connect", namespace="/api/debug")
     def handle_connect(auth):
         """Handle WebSocket connection with JWT authentication"""
+        if request.environ.get(HTTP_HMI_REQUEST):
+            logger.warning("Debugger refused on the HMI HTTP listener")
+            return False
         try:
             token = None
             if auth and isinstance(auth, dict):

@@ -3,12 +3,19 @@
 Operator screens designed in the OpenPLC Editor run **in the browser**. The device serves the
 browser client and the PLC values its screens show, and applies the writes they make: a native
 plugin, `build/hmi/libhmi_plugin.so`, loaded into `plc_main` beside any board (VPP) plugin, holds
-no screen code. Browsers reach it through the runtime's own HTTPS server: the client at `/hmi/` and
-the value channel on the Socket.IO namespace `/api/hmi`, port 8443, no extra port.
+no screen code. Browsers can reach it at `http://<runtime-ip>:8088/` on a trusted LAN, or through
+the existing HTTPS server at `https://<runtime-ip>:8443/hmi/`. Both serve the client at `/hmi/`
+and the value channel on the Socket.IO namespace `/api/hmi`.
+
+HTTP sends passwords, tokens, values and commands without encryption or server authentication.
+Use it only on an isolated, trusted LAN, never on the internet. Credentials captured on HTTP may
+also be used against the HTTPS management API. Set `OPENPLC_HMI_HTTP_PORT` to a port from 1 to
+65535, except 8443, to override 8088. Invalid or occupied ports disable HTTP and are logged; HTTPS remains
+available. Docker users must publish the configured HTTP port.
 
 ```
 browser (screens, layout, input, drawing: hmi.wasm)
-   │ HTTPS/WSS: open, show screen, write tag  ▲ values of the screen shown
+   │ HTTP/WS or HTTPS/WSS: open, show screen, write tag  ▲ values of the screen shown
    ▼                                          │
 web server (webserver/hmi_proxy.py) ──Unix socket──> HMI plugin in plc_main
 /hmi/ assets, /api/hmi, accounts        hmi.socket     host + manifest (hmi_access.c, data)

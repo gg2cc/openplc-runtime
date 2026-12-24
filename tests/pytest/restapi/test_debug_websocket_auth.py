@@ -422,3 +422,24 @@ def test_a_debug_read_too_long_for_the_core_asks_for_fewer_variables(socketio, a
         "success": False,
         "error": "Debug command too long; request fewer variables",
     }
+
+
+def test_debug_namespace_is_refused_on_hmi_http(socketio, app, admin_token):
+    import json
+
+    from simple_websocket import Client
+    from webserver.hmi_http import start_hmi_http
+
+    server, thread = start_hmi_http(app, host="127.0.0.1", port=0)
+    ws = None
+    try:
+        ws = Client.connect(f"ws://127.0.0.1:{server.server_port}/socket.io/?EIO=4&transport=websocket")
+        assert ws.receive(timeout=5).startswith("0")
+        ws.send("40/api/debug," + json.dumps({"token": admin_token}))
+        assert ws.receive(timeout=5).startswith("44/api/debug,")
+    finally:
+        if ws is not None:
+            ws.close()
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)

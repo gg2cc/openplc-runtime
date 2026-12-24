@@ -33,6 +33,7 @@ from webserver.debug_websocket import init_debug_websocket
 from webserver.discovery.discovery_routes import discovery_bp
 from webserver.discovery.network_discovery import responder as network_discovery_responder
 from webserver.etherdog_manager import EtherDogManager, legacy_ethercat_config_in_use
+from webserver.hmi_http import configured_hmi_http_port, start_hmi_http
 from webserver.hmi_proxy import hmi_bp, init_hmi_proxy
 from webserver.logger import get_logger
 from webserver.plcapp_management import (
@@ -703,6 +704,8 @@ def run_https():
 
         ssl.SSLSocket.recv = _patched_recv
 
+    http_server = None
+    http_thread = None
     try:
         cert_gen = CertGen(hostname=HOSTNAME, ip_addresses=["127.0.0.1"])
 
@@ -715,6 +718,20 @@ def run_https():
             logger.warning("Credentials already generated!")
 
         context = (CERT_FILE, KEY_FILE)
+        try:
+            hmi_port = configured_hmi_http_port()
+        except ValueError as exc:
+            logger.error("HMI HTTP disabled: %s", exc)
+        else:
+            try:
+                http_server, http_thread = start_hmi_http(app_restapi, port=hmi_port)
+            except (OSError, SystemExit) as exc:
+                logger.error("HMI HTTP could not listen on port %s: %s", hmi_port, exc)
+            else:
+                logger.warning(
+                    "HMI HTTP listening on port %s: credentials and control data are unencrypted; "
+                    "use only on a trusted network", hmi_port
+                )
         socketio.run(
             app_restapi,
             debug=False,
@@ -736,6 +753,11 @@ def run_https():
         # logger.info("HTTP server stopped by KeyboardInterrupt")
         pass
     finally:
+        if http_server is not None:
+            http_server.shutdown()
+            http_server.server_close()
+        if http_thread is not None:
+            http_thread.join()
         etherdog_manager.stop()
         logger.info("Runtime manager stopped")
         runtime_manager.stop()
