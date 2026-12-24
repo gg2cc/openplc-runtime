@@ -582,6 +582,12 @@ The runtime automatically generates self-signed TLS certificates on first run:
 - Certificate: `webserver/certOPENPLC.pem`
 - Private key: `webserver/keyOPENPLC.pem`
 
+The generated certificate includes IP SANs for `127.0.0.1` and `192.168.101.100`. Existing
+certificates are not replaced automatically. To use the updated SAN on a device with an existing
+certificate, back up both files, move them out of `webserver/`, and restart the runtime so it
+generates a new pair. Then install the new public certificate on each client that must trust it;
+never copy the private key to clients.
+
 The OpenPLC Editor handles self-signed certificates automatically. For advanced integrators using the API directly, you'll need to configure your HTTP client to accept self-signed certificates (e.g., `curl -k` or `rejectUnauthorized: false`).
 
 ### File Upload Security

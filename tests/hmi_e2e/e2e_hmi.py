@@ -45,9 +45,8 @@ TLS.verify_mode = ssl.CERT_NONE
 WRITE_ROUND_TRIP_MS = 300
 NO_PAGE = 0xFFFF
 CSP = (
-    "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; connect-src 'self'; "
-    "img-src 'self' data:; style-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
-    "form-action 'self'"
+    "default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval'; connect-src 'self'; "
+    "img-src 'self' data:; style-src 'self'; base-uri 'none'; form-action 'self'"
 )
 
 ARGS = argparse.Namespace()

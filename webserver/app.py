@@ -104,6 +104,7 @@ BASE_DIR: Final[Path] = Path(__file__).parent
 CERT_FILE: Final[Path] = (BASE_DIR / "certOPENPLC.pem").resolve()
 KEY_FILE: Final[Path] = (BASE_DIR / "keyOPENPLC.pem").resolve()
 HOSTNAME: Final[str] = "localhost"
+CERT_IP_ADDRESSES: Final[tuple[str, ...]] = ("127.0.0.1", "192.168.100.100", "192.168.101.100")
 
 
 def handle_start_plc(data: dict) -> dict:
@@ -707,7 +708,7 @@ def run_https():
     http_server = None
     http_thread = None
     try:
-        cert_gen = CertGen(hostname=HOSTNAME, ip_addresses=["127.0.0.1"])
+        cert_gen = CertGen(hostname=HOSTNAME, ip_addresses=CERT_IP_ADDRESSES)
 
         # Check if certificate exists. If not, generate one
         if not os.path.exists(CERT_FILE) or not os.path.exists(KEY_FILE):

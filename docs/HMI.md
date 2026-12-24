@@ -182,10 +182,15 @@ Host to web server:
 ## Web server (`webserver/hmi_proxy.py`)
 
 - `GET /hmi/` and `/hmi/<file>` serve `build/hmi/client/`, names whitelisted, each file checked against
-  the seal, with `Content-Security-Policy: default-src 'self'; script-src 'self' 'wasm-unsafe-eval';
-  connect-src 'self'; img-src 'self' data:; style-src 'self'; frame-ancestors 'none'; base-uri 'none';
+  the seal, with `Content-Security-Policy: default-src 'self'; script-src 'self' 'unsafe-eval' 'wasm-unsafe-eval';
+  connect-src 'self'; img-src 'self' data:; style-src 'self'; base-uri 'none';
   form-action 'self'`, `X-Content-Type-Options: nosniff`, `Cache-Control: no-store` and
-  `Referrer-Policy: no-referrer`. Only the sign-in page and its static files are public:
+  `Referrer-Policy: no-referrer`. The legacy `'unsafe-eval'` source allows WebAssembly compilation
+  in older Chromium releases that do not recognize `'wasm-unsafe-eval'`; it also permits JavaScript
+  `eval()` on this origin. Served client files are checked against the HMI seal. This CSP fallback
+  does not make WASM features unsupported by an old browser available. With no `frame-ancestors`
+  directive, browsers may embed the HMI from any origin; only embed it in trusted pages. Only the
+  sign-in page and its static files are public:
   `index.html`, `hmi.css`, `hmi-client.js`, `socket.io.min.js`, `socket.io-LICENSE.txt` and
   `fonts-LICENSE.txt` (`PUBLIC_ASSETS`); none of them carries anything of the project. Every other
   client file, `hmi.wasm` (all the project's screens) above all, needs `Authorization: Bearer` with an
